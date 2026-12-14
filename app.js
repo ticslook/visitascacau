@@ -112,7 +112,11 @@
     const v = visitas[it.id];
     const area = [it.areaSeminal != null && `Seminal ${ha(it.areaSeminal)}`, it.areaClonal != null && `Clonal ${ha(it.areaClonal)}`].filter(Boolean).join(" · ") || "—";
     const rota = `https://www.google.com/maps/dir/?api=1&destination=${it.lat},${it.lon}&travelmode=driving`;
-    const msg = encodeURIComponent(`Olá, ${it.produtor.split(" ")[0]}! Aqui é da IDARON, sobre a visita na propriedade ${it.propriedade}.`);
+    const msg = encodeURIComponent(`Olá, ${it.produtor.split(" ")[0]}!, Tudo bem? Quem me passou seu contato foi o(a) [Nome de quem indicou].\n
+   Meu nome é Mileni, sou aluna de mestrado e estou pesquisando sobre a produção de cacau em São Felipe.\n\n 
+   Estou visitando alguns produtores locais para ouvir quem está no dia a dia da lavoura e enriquecer minha dissertação.\n\n
+   A visita seria rápida e sem compromisso comercial.\n\n
+   Podemos combinar um dia da semana que seja bom para você?`);
     const zap = it.fone ? `https://wa.me/55${it.fone}?text=${msg}` : "#";
     const linhas = [
       ["Endereço", it.endereco],
