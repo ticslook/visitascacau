@@ -1,0 +1,9 @@
+{
+  "name": "Visitas Cacau",
+  "short_name": "Visitas Cacau",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f4ece6",
+  "theme_color": "#5b3a29",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}
