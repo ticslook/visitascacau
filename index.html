@@ -18,11 +18,12 @@
     <form id="loginForm" class="login-box">
       <img src="icon.svg" alt="" width="56" height="56">
       <h1>Visitas Cacau</h1>
-      <p>Digite a senha da equipe para carregar as propriedades.</p>
+      <p>Entre com o seu e-mail e senha de acesso.</p>
+      <input id="email" type="email" autocomplete="username" placeholder="E-mail" required>
       <input id="senha" type="password" autocomplete="current-password" placeholder="Senha" required>
-      <label class="chk"><input id="lembrar" type="checkbox" checked> Lembrar neste aparelho</label>
       <button type="submit">Entrar</button>
-      <p id="loginErro" class="erro" hidden>Senha incorreta.</p>
+      <p id="loginErro" class="erro" hidden></p>
+      <p class="ajuda">Sem acesso? Peça ao coordenador para cadastrar seu e-mail.</p>
     </form>
   </div>
 
@@ -32,6 +33,7 @@
       <strong id="titulo">Visitas Cacau</strong>
       <span id="progresso">—</span>
     </div>
+    <span id="status" class="status" title="Situação da conexão"></span>
     <div class="barra"><div id="barraFill"></div></div>
   </header>
 
@@ -46,8 +48,8 @@
     </div>
     <ul id="lista" class="lista"></ul>
     <div class="painel-rodape">
-      <button id="btnExportar">Exportar visitas</button>
-      <label class="btn-arquivo">Importar<input id="arqImportar" type="file" accept=".json" hidden></label>
+      <span id="usuario" class="usuario"></span>
+      <button id="btnExportar">Relatório (CSV)</button>
       <button id="btnSair" class="sec">Sair</button>
     </div>
   </aside>
@@ -57,6 +59,7 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
           integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

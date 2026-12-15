@@ -20,7 +20,13 @@ button { font: inherit; cursor: pointer; }
 .login-box img { margin: 0 auto; }
 .login-box h1 { margin: 0; font-size: 1.4rem; color: var(--marrom); }
 .login-box p { margin: 0; color: var(--cinza); font-size: .92rem; }
-.login-box input[type=password] { padding: 12px; font-size: 1rem; border: 1px solid var(--borda); border-radius: 8px; }
+.login-box .ajuda { font-size: .8rem; }
+.status { margin-left: auto; font-size: .75rem; padding: 3px 8px; border-radius: 99px; background: rgba(255,255,255,.15); white-space: nowrap; }
+.status.off { background: #f08c00; }
+.usuario { flex-basis: 100%; font-size: .75rem; color: var(--cinza); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.painel-rodape { flex-wrap: wrap; }
+.pp .quem { grid-column: 1 / -1; text-align: center; color: var(--cinza); font-size: .78rem; margin-top: -4px; }
+.login-box input[type=email], .login-box input[type=password] { padding: 12px; font-size: 1rem; border: 1px solid var(--borda); border-radius: 8px; }
 .login-box button { padding: 12px; border: 0; border-radius: 8px; background: var(--marrom); color: #fff; font-weight: 600; font-size: 1rem; }
 .chk { font-size: .88rem; color: var(--cinza); display: flex; gap: 6px; align-items: center; justify-content: center; }
 .erro { color: #c92a2a !important; font-weight: 600; }

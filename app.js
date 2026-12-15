@@ -1,79 +1,166 @@
-/* Visitas Cacau — mapa de propriedades com marcação de visitas.
-   Os dados vêm criptografados (dados.enc.json) e são abertos com a senha da equipe.
-   As visitas ficam salvas no próprio aparelho (localStorage). */
+/* Visitas Cacau — mapa de propriedades com marcação de visitas compartilhada (Supabase).
+   Cada técnico entra com e-mail e senha. As visitas ficam no banco e todos veem o mesmo mapa.
+   Sem internet: a marcação fica na fila do aparelho e é enviada quando o sinal voltar. */
 (() => {
   "use strict";
 
-  const K_SENHA = "vc_senha";
-  const K_VISITAS = "vc_visitas";
+  // Estas duas informações são públicas por natureza; a proteção vem das regras (RLS) do banco.
+  const SUPABASE_URL = "https://svsstinnurblhevutxvw.supabase.co";
+  const SUPABASE_KEY = "sb_publishable_6-DEsDeZDxMYcgBGCL09Cg__4lvW-Q1";
+
+  const K_PROPS = "vc_props";       // cópia local das propriedades (para abrir sem sinal)
+  const K_VIS = "vc_vis";           // cópia local das visitas
+  const K_FILA = "vc_fila";         // ações feitas sem internet, aguardando envio
   const $ = (s) => document.querySelector(s);
 
+  const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+  let usuario = null;
   let itens = [];
-  let visitas = carregarVisitas();
+  let visitas = {};                 // propriedade_id -> { id, client_id, visitada_em, usuario_email }
   let filtro = "todas";
-  let mapa, marcadores = {}, selecionado = null, marcadorVoce = null;
+  let mapa, marcadores = {}, selecionado = null, marcadorVoce = null, canal = null;
 
   // ---------- Utilidades ----------
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const ha = (v) => (v == null ? null : v.toLocaleString("pt-BR", { maximumFractionDigits: 2 }) + " ha");
   const foneFmt = (d) => (d && d.length === 11 ? `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}` : "—");
   const dataFmt = (iso) => new Date(iso).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
-  const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
   const norm = (s) => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+  const ler = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+  const gravar = (k, v) => localStorage.setItem(k, JSON.stringify(v));
+  const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : "10000000-1000-4000-8000-100000000000".replace(/[018]/g, (c) => (c ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (c / 4)))).toString(16)));
+  const nome = (e) => String(e || "").split("@")[0];
 
-  function carregarVisitas() {
-    try { return JSON.parse(localStorage.getItem(K_VISITAS)) || {}; } catch { return {}; }
-  }
-  function salvarVisitas() { localStorage.setItem(K_VISITAS, JSON.stringify(visitas)); }
-
-  // ---------- Descriptografia ----------
-  async function abrir(senha) {
-    const pac = await (await fetch("dados.enc.json", { cache: "no-cache" })).json();
-    const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(senha), "PBKDF2", false, ["deriveKey"]);
-    const chave = await crypto.subtle.deriveKey(
-      { name: "PBKDF2", salt: b64(pac.salt), iterations: pac.iter, hash: "SHA-256" },
-      base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
-    const claro = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64(pac.iv) }, chave, b64(pac.data));
-    return JSON.parse(new TextDecoder().decode(claro));
+  function status() {
+    const fila = ler(K_FILA, []).length;
+    const el = $("#status");
+    if (!navigator.onLine) { el.textContent = fila ? `Sem sinal · ${fila} a enviar` : "Sem sinal"; el.className = "status off"; }
+    else if (fila) { el.textContent = `Enviando ${fila}…`; el.className = "status off"; }
+    else { el.textContent = "Sincronizado"; el.className = "status"; }
   }
 
-  async function entrar(senha, lembrar) {
-    const dados = await abrir(senha); // lança erro se a senha estiver errada
-    if (lembrar) localStorage.setItem(K_SENHA, senha); else sessionStorage.setItem(K_SENHA, senha);
-    itens = dados.itens;
-    $("#titulo").textContent = "Visitas Cacau — " + (dados.titulo || "");
-    $("#login").hidden = true;
-    iniciarMapa();
-  }
-
+  // ---------- Login ----------
   $("#loginForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const btn = e.target.querySelector("button");
-    btn.disabled = true; btn.textContent = "Abrindo…";
+    btn.disabled = true; btn.textContent = "Entrando…";
     $("#loginErro").hidden = true;
-    try {
-      await entrar($("#senha").value, $("#lembrar").checked);
-    } catch (err) {
-      console.error(err);
+    const { error } = await sb.auth.signInWithPassword({ email: $("#email").value.trim(), password: $("#senha").value });
+    btn.disabled = false; btn.textContent = "Entrar";
+    if (error) {
+      $("#loginErro").textContent = /invalid/i.test(error.message) ? "E-mail ou senha incorretos." : "Não foi possível entrar. Verifique a internet.";
       $("#loginErro").hidden = false;
-      $("#loginErro").textContent = err.name === "OperationError" ? "Senha incorreta." : "Não foi possível carregar os dados.";
-    } finally {
-      btn.disabled = false; btn.textContent = "Entrar";
     }
   });
 
+  sb.auth.onAuthStateChange((evento, sessao) => {
+    if (sessao?.user && !usuario) {
+      usuario = sessao.user;
+      setTimeout(iniciar, 0); // fora do callback, como recomenda a biblioteca
+    } else if (!sessao && evento === "SIGNED_OUT") {
+      location.reload();
+    }
+  });
+
+  async function iniciar() {
+    $("#login").hidden = true;
+    $("#usuario").textContent = "Conectado como " + usuario.email;
+    registrarAcesso();
+    await carregar();
+    iniciarMapa();
+    enviarFila();
+    ouvirMudancas();
+  }
+
+  function registrarAcesso() {
+    if (sessionStorage.getItem("vc_acesso")) return; // um registro por vez que o site é aberto
+    sessionStorage.setItem("vc_acesso", "1");
+    sb.from("acessos").insert({ dispositivo: navigator.userAgent.slice(0, 300) }).then(() => {});
+  }
+
+  // ---------- Dados ----------
+  async function carregar() {
+    const [p, v] = await Promise.all([
+      sb.from("propriedades").select("id,n,municipio,lat,lon,dados").order("n"),
+      sb.from("visitas").select("id,client_id,propriedade_id,visitada_em,usuario_email").is("cancelada_em", null).order("visitada_em"),
+    ]);
+    if (!p.error && p.data.length) {
+      itens = p.data.map((r) => ({ id: r.id, n: r.n, municipio: r.municipio, lat: r.lat, lon: r.lon, ...r.dados }));
+      gravar(K_PROPS, itens);
+    } else {
+      itens = ler(K_PROPS, []); // sem sinal: usa a última cópia
+    }
+    if (!v.error) {
+      visitas = {};
+      v.data.forEach((r) => { visitas[r.propriedade_id] = r; });
+      gravar(K_VIS, visitas);
+    } else {
+      visitas = ler(K_VIS, {});
+    }
+    aplicarFila();
+    $("#titulo").textContent = "Visitas Cacau" + (itens[0] ? " — " + itens[0].municipio : "");
+    if (!itens.length) alert(p.error ? "Sem internet e sem cópia salva. Abra com sinal pelo menos uma vez." : "Nenhuma propriedade cadastrada no banco.");
+  }
+
+  // As ações ainda não enviadas valem por cima do que veio do banco
+  function aplicarFila() {
+    ler(K_FILA, []).forEach((a) => {
+      if (a.tipo === "marcar") visitas[a.propriedade_id] = { client_id: a.client_id, visitada_em: a.visitada_em, usuario_email: usuario.email, pendente: true };
+      else delete visitas[a.propriedade_id];
+    });
+  }
+
+  async function enviarFila() {
+    let fila = ler(K_FILA, []);
+    status();
+    if (!fila.length || !navigator.onLine) return;
+    for (const a of [...fila]) {
+      let erro;
+      if (a.tipo === "marcar") {
+        ({ error: erro } = await sb.from("visitas").upsert(
+          { client_id: a.client_id, propriedade_id: a.propriedade_id, visitada_em: a.visitada_em },
+          { onConflict: "client_id", ignoreDuplicates: true }));
+      } else {
+        const q = sb.from("visitas").update({ cancelada_em: a.quando, cancelada_por: usuario.email }).is("cancelada_em", null);
+        ({ error: erro } = await (a.id ? q.eq("id", a.id) : q.eq("client_id", a.client_id)));
+      }
+      if (erro) { console.warn("Falha ao enviar, tentará de novo:", erro.message); break; }
+      fila = fila.filter((x) => x !== a);
+      gravar(K_FILA, fila);
+    }
+    status();
+    if (!fila.length) await recarregarVisitas();
+  }
+
+  async function recarregarVisitas() {
+    const { data, error } = await sb.from("visitas").select("id,client_id,propriedade_id,visitada_em,usuario_email").is("cancelada_em", null).order("visitada_em");
+    if (error) return;
+    visitas = {};
+    data.forEach((r) => { visitas[r.propriedade_id] = r; });
+    aplicarFila();
+    gravar(K_VIS, visitas);
+    atualizar(true);
+  }
+
+  // Quando outro técnico marca/desmarca, o mapa atualiza sozinho
+  function ouvirMudancas() {
+    if (canal) return;
+    canal = sb.channel("visitas").on("postgres_changes", { event: "*", schema: "public", table: "visitas" }, () => recarregarVisitas()).subscribe();
+  }
+
+  window.addEventListener("online", enviarFila);
+  window.addEventListener("offline", status);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && usuario) enviarFila().then(recarregarVisitas); });
+
   // ---------- Mapa ----------
   function iniciarMapa() {
-    if (mapa) return;
+    if (mapa || !itens.length) return;
     mapa = L.map("mapa", { zoomControl: false });
     L.control.zoom({ position: "bottomleft" }).addTo(mapa);
 
-    const ruas = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      maxZoom: 19, attribution: "&copy; OpenStreetMap",
-    });
-    const satelite = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {
-      maxZoom: 19, attribution: "Imagens &copy; Esri",
-    });
+    const ruas = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "&copy; OpenStreetMap" });
+    const satelite = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, attribution: "Imagens &copy; Esri" });
     const rotulos = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19 });
     const sat = L.layerGroup([satelite, rotulos]);
     sat.addTo(mapa);
@@ -86,7 +173,6 @@
       return d;
     };
     leg.addTo(mapa);
-    // legenda acima do botão de localização
     leg.getContainer().style.marginBottom = "84px";
 
     itens.forEach((it) => {
@@ -108,16 +194,21 @@
     return L.divIcon({ className: "", html: `<div class="${cls}"><span>${it.n}</span></div>`, iconSize: [30, 30], iconAnchor: [15, 30], popupAnchor: [0, -28] });
   }
 
+  function mensagemWhatsApp(it) {
+    return [
+      `Olá, ${it.produtor.split(" ")[0]}! Tudo bem? Quem me passou seu contato foi o(a) [Nome de quem indicou].`,
+      `Meu nome é Mileni, sou aluna de mestrado da UNIR de Cacoal, e estou pesquisando sobre a produção de cacau em São Felipe.`,
+      `Estou visitando alguns produtores locais para ouvir quem está no dia a dia da lavoura e enriquecer minha dissertação.`,
+      `A visita seria rápida e sem compromisso comercial.`,
+      `Podemos combinar um dia da semana que seja bom para você?`,
+    ].join("\n\n");
+  }
+
   function popup(it) {
     const v = visitas[it.id];
     const area = [it.areaSeminal != null && `Seminal ${ha(it.areaSeminal)}`, it.areaClonal != null && `Clonal ${ha(it.areaClonal)}`].filter(Boolean).join(" · ") || "—";
     const rota = `https://www.google.com/maps/dir/?api=1&destination=${it.lat},${it.lon}&travelmode=driving`;
-    const msg = encodeURIComponent(`Olá, ${it.produtor.split(" ")[0]}!, Tudo bem? Quem me passou seu contato foi o(a) [Nome de quem indicou].\n
-    Meu nome é Mileni, sou aluna de mestrado da UNIR de Cacoal, e estou pesquisando sobre a produção de cacau em São Felipe.\n
-    Estou visitando alguns produtores locais para ouvir quem está no dia a dia da lavoura e enriquecer minha dissertação.\n
-    A visita seria rápida e sem compromisso comercial.\n
-    Podemos combinar um dia da semana que seja bom para você?`);
-    const zap = it.fone ? `https://wa.me/55${it.fone}?text=${msg}` : "#";
+    const zap = it.fone ? `https://wa.me/55${it.fone}?text=${encodeURIComponent(mensagemWhatsApp(it))}` : "#";
     const linhas = [
       ["Endereço", it.endereco],
       ["Distrito", it.distrito],
@@ -142,7 +233,8 @@
       <div class="acoes">
         <a class="rota" href="${rota}" target="_blank" rel="noopener">🧭 Rota</a>
         <a class="zap ${it.fone ? "" : "off"}" href="${zap}" target="_blank" rel="noopener">💬 WhatsApp</a>
-        ${v ? `<div class="quando">✔ Visitada em ${esc(dataFmt(v))}</div>
+        ${v ? `<div class="quando">✔ Visitada em ${esc(dataFmt(v.visitada_em))}</div>
+               <div class="quem">por ${esc(nome(v.usuario_email))}${v.pendente ? " · aguardando sinal para enviar" : ""}</div>
                <button class="marcar desfazer">Desmarcar visita</button>`
             : `<button class="marcar">✔ Marcar como visitada</button>`}
       </div>`;
@@ -152,16 +244,24 @@
   }
 
   function alternarVisita(it) {
-    if (visitas[it.id]) {
+    const v = visitas[it.id];
+    let fila = ler(K_FILA, []);
+    if (v) {
       if (!confirm(`Desmarcar a visita de ${it.produtor}?`)) return;
+      const naFila = fila.find((a) => a.tipo === "marcar" && a.client_id === v.client_id);
+      if (naFila) fila = fila.filter((a) => a !== naFila); // nem chegou a ser enviada
+      else fila.push({ tipo: "desmarcar", id: v.id, client_id: v.client_id, propriedade_id: it.id, quando: new Date().toISOString() });
       delete visitas[it.id];
     } else {
-      visitas[it.id] = new Date().toISOString();
+      const a = { tipo: "marcar", client_id: uuid(), propriedade_id: it.id, visitada_em: new Date().toISOString() };
+      fila.push(a);
+      visitas[it.id] = { client_id: a.client_id, visitada_em: a.visitada_em, usuario_email: usuario.email, pendente: true };
     }
-    salvarVisitas();
-    const m = marcadores[it.id];
-    m.setPopupContent(popup(it));
+    gravar(K_FILA, fila);
+    gravar(K_VIS, visitas);
+    marcadores[it.id].setPopupContent(popup(it));
     atualizar();
+    enviarFila();
   }
 
   function selecionar(id) {
@@ -171,11 +271,16 @@
   }
 
   // ---------- Lista ----------
-  function atualizar() {
+  function atualizar(deFora) {
     const feitas = itens.filter((i) => visitas[i.id]).length;
     $("#progresso").textContent = `${feitas} de ${itens.length} visitadas`;
     $("#barraFill").style.width = (itens.length ? (100 * feitas) / itens.length : 0) + "%";
     itens.forEach((i) => marcadores[i.id] && marcadores[i.id].setIcon(icone(i)));
+    // se a mudança veio de outro técnico, atualiza o popup que estiver aberto
+    if (deFora && selecionado && marcadores[selecionado]?.isPopupOpen()) {
+      marcadores[selecionado].setPopupContent(popup(itens.find((i) => i.id === selecionado)));
+    }
+    status();
 
     const q = norm($("#busca").value);
     const lista = itens.filter((i) => {
@@ -187,7 +292,7 @@
       ? lista.map((i) => `
         <li data-id="${esc(i.id)}" class="${visitas[i.id] ? "ok" : ""}">
           <span class="num">${i.n}</span>
-          <span class="info"><b>${esc(i.produtor)}</b><small>${esc(i.propriedade)} · ${esc(i.endereco)}</small></span>
+          <span class="info"><b>${esc(i.produtor)}</b><small>${visitas[i.id] ? "✔ " + esc(nome(visitas[i.id].usuario_email)) + " · " : ""}${esc(i.propriedade)} · ${esc(i.endereco)}</small></span>
         </li>`).join("")
       : '<li class="vazio">Nenhuma propriedade.</li>';
   }
@@ -201,7 +306,7 @@
     setTimeout(() => m.openPopup(), 650);
   });
 
-  $("#busca").addEventListener("input", atualizar);
+  $("#busca").addEventListener("input", () => atualizar());
   document.querySelectorAll(".filtros button").forEach((b) => b.addEventListener("click", () => {
     document.querySelectorAll(".filtros button").forEach((x) => x.classList.toggle("ativo", x === b));
     filtro = b.dataset.f;
@@ -213,35 +318,29 @@
     setTimeout(() => mapa && mapa.invalidateSize(), 300);
   });
 
-  // ---------- Exportar / importar visitas ----------
+  // ---------- Relatório CSV (abre no Excel) ----------
   $("#btnExportar").addEventListener("click", () => {
-    const dados = itens.filter((i) => visitas[i.id]).map((i) => ({ id: i.id, n: i.n, produtor: i.produtor, propriedade: i.propriedade, visitadaEm: visitas[i.id] }));
-    const blob = new Blob([JSON.stringify({ exportadoEm: new Date().toISOString(), visitas: dados }, null, 2)], { type: "application/json" });
+    const cel = (s) => `"${String(s ?? "").replace(/"/g, '""')}"`;
+    const linhas = [["Nº", "Produtor", "Propriedade", "Distrito", "Telefone", "Situação", "Visitada em", "Visitada por"].map(cel).join(";")];
+    itens.forEach((i) => {
+      const v = visitas[i.id];
+      linhas.push([i.n, i.produtor, i.propriedade, i.distrito, foneFmt(i.fone), v ? "Visitada" : "Pendente",
+        v ? dataFmt(v.visitada_em) : "", v ? v.usuario_email : ""].map(cel).join(";"));
+    });
+    const blob = new Blob(["﻿" + linhas.join("\r\n")], { type: "text/csv;charset=utf-8" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = `visitas-cacau-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `visitas-cacau-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(a.href);
   });
 
-  $("#arqImportar").addEventListener("change", async (e) => {
-    const f = e.target.files[0];
-    if (!f) return;
-    try {
-      const d = JSON.parse(await f.text());
-      let n = 0;
-      (d.visitas || []).forEach((v) => {
-        if (v.id && v.visitadaEm && itens.some((i) => i.id === v.id) && !visitas[v.id]) { visitas[v.id] = v.visitadaEm; n++; }
-      });
-      salvarVisitas(); atualizar();
-      alert(`${n} visita(s) importada(s).`);
-    } catch { alert("Arquivo inválido."); }
-    e.target.value = "";
-  });
-
-  $("#btnSair").addEventListener("click", () => {
-    if (!confirm("Sair e esquecer a senha neste aparelho? As visitas marcadas continuam salvas.")) return;
-    localStorage.removeItem(K_SENHA); sessionStorage.removeItem(K_SENHA);
+  $("#btnSair").addEventListener("click", async () => {
+    if (ler(K_FILA, []).length && !confirm("Há visitas ainda não enviadas (sem sinal). Se sair agora, elas serão perdidas. Sair mesmo assim?")) return;
+    if (!confirm("Sair da sua conta neste aparelho?")) return;
+    [K_PROPS, K_VIS, K_FILA].forEach((k) => localStorage.removeItem(k));
+    sessionStorage.clear();
+    await sb.auth.signOut();
     location.reload();
   });
 
@@ -255,10 +354,6 @@
       mapa.flyTo(ll, Math.max(mapa.getZoom(), 14));
     }, () => alert("Não foi possível obter sua localização. Verifique se o GPS e a permissão estão ativos."), { enableHighAccuracy: true, timeout: 15000 });
   });
-
-  // ---------- Início ----------
-  const salva = localStorage.getItem(K_SENHA) || sessionStorage.getItem(K_SENHA);
-  if (salva) entrar(salva, !!localStorage.getItem(K_SENHA)).catch(() => { localStorage.removeItem(K_SENHA); sessionStorage.removeItem(K_SENHA); });
 
   if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js");
 })();
